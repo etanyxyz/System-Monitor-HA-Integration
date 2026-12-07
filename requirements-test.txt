@@ -1,0 +1,9 @@
+# Dev/test dependencies (run in the sandbox / CI, not on the host).
+# Runtime target is HA 2026.11+ (hacs.json), which requires Python >=3.14.2.
+# Use the FIRST-PARTY harness (pytest-homeassistant): its fixture names match
+# pytest-homeassistant-custom-component, but the custom-component harness
+# lags at HA 2026.10 and cannot run this integration (DataUpdateCoordinator
+# .data_or_none etc. are 2026.11+).
+homeassistant>=2026.11
+pytest
+pytest-homeassistant>=2026.12

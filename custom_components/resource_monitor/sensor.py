@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 import logging
+from typing import Any
 from urllib.parse import urlparse
 
 from homeassistant.components.sensor import (
@@ -18,7 +19,8 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.const import EntityCategory
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -267,6 +269,38 @@ class CoreSensor(CoordinatorEntity[ResourceMonitorCoordinator], SensorEntity):
         return _host_device_info(self.coordinator)
 
 
+class ContainerStatusSensor(CoordinatorEntity[ResourceMonitorCoordinator], SensorEntity):
+    """Diagnostic sensor showing whether container stats are live.
+
+    A failed /api/containers call does not fail the whole update (system
+    sensors must keep working), so without this entity the stale container
+    values would be indistinguishable from live ones.
+    """
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_name = "Container stats status"
+    _attr_icon = "mdi:docker"
+
+    def __init__(self, coordinator: ResourceMonitorCoordinator) -> None:
+        super().__init__(coordinator)
+        entry = coordinator.config_entry
+        self._attr_unique_id = f"{entry.unique_id}:containers_status"
+
+    @property
+    def native_value(self) -> str:
+        return "error" if self.coordinator.data.container_error else "ok"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        error = self.coordinator.data.container_error
+        return {"error": error} if error else {}
+
+    @property
+    def device_info(self):
+        return _host_device_info(self.coordinator)
+
+
 # ---------------------------------------------------------------------------
 # Per-container sensors
 # ---------------------------------------------------------------------------
@@ -324,7 +358,7 @@ class ContainerSensor(CoordinatorEntity[ResourceMonitorCoordinator], SensorEntit
         return value  # status: plain string
 
     @property
-    def extra_state_attributes(self):
+    def extra_state_attributes(self) -> dict[str, Any]:
         container = self._container() or {}
         return {
             "container_id": self._cid,
@@ -398,7 +432,7 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up system and container sensors."""
-    coordinator: ResourceMonitorCoordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator: ResourceMonitorCoordinator = entry.runtime_data
 
     # Create the monitor device first: container devices link to it through
     # via_device_id, which needs the parent's device id up front.
@@ -415,7 +449,10 @@ async def async_setup_entry(
     host_device_id = host_device.id
 
     # Static system sensors
-    system_entities = [SystemSensor(coordinator, spec) for spec in SYSTEM_SENSOR_DEFS]
+    system_entities: list[Entity] = [
+        SystemSensor(coordinator, spec) for spec in SYSTEM_SENSOR_DEFS
+    ]
+    system_entities.append(ContainerStatusSensor(coordinator))
 
     # Dynamic entities, keyed by core index / container id
     core_sensors: dict[int, CoreSensor] = {}
@@ -452,6 +489,16 @@ async def async_setup_entry(
             if cid not in current:
                 for sensor in container_sensors.pop(cid):
                     await sensor.async_remove()
+                # With its entities gone, the container device would linger
+                # in the registry until the next entry reload; remove it now.
+                # (async_get_device is deprecated in 2026.12 — identifiers are
+                # only unique per config entry.)
+                device = registry.async_get_device_by_identifier(
+                    (DOMAIN, f"{entry.unique_id}:container:{cid}"), entry.entry_id
+                )
+                if device is not None:
+                    registry.async_remove_device(device.id)
+                    _LOGGER.debug("Removed device for vanished container %s", cid)
         for cid, container in current.items():
             if cid not in container_sensors:
                 sensors = [
@@ -464,10 +511,22 @@ async def async_setup_entry(
         if new:
             async_add_entities(new)
 
+    pending: set[asyncio.Task] = set()
+
     def _schedule_dynamic() -> None:
         """Coordinators call listeners synchronously; schedule the async refresh."""
-        hass.async_create_task(_refresh_dynamic())
+        task = hass.async_create_task(_refresh_dynamic())
+        pending.add(task)
+        task.add_done_callback(pending.discard)
 
+    @callback
+    def _cancel_dynamic() -> None:
+        # A refresh still running at unload time would call
+        # async_add_entities on an unloaded platform; cancel it.
+        for task in list(pending):
+            task.cancel()
+
+    entry.async_on_unload(_cancel_dynamic)
     entry.async_on_unload(coordinator.async_add_listener(_schedule_dynamic))
     async_add_entities(system_entities)
     await _refresh_dynamic()

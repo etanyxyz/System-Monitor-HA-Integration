@@ -76,6 +76,7 @@ dashboard:
 | Swap used percentage | % |
 | Uptime | s |
 | Boot time | timestamp |
+| Container stats status | `ok` / `error` (diagnostic) |
 
 Per-core sensors follow the host's core count: they are created and removed as
 the count changes.
@@ -109,8 +110,12 @@ automatically.
 - The token is sent as `Authorization: Bearer`; if a reverse proxy strips that
   header, the integration automatically retries with the dashboard-compatible
   `?token=` query parameter.
-- If Docker is down but the host is fine, the system sensors keep updating and
-  the container sensors keep their last values while the error is logged.
+- If Docker is down but the host is fine, the system sensors keep updating,
+  the container sensors keep their last values, and the diagnostic
+  **Container stats status** sensor flips to `error` (the message is in its
+  attributes; transitions are also logged).
+- Token changes go through the options dialog or the re-authentication flow;
+  both update the same stored credential, so re-auth always takes effect.
 - Network failures are retried with Home Assistant's normal `UpdateFailed`
   backoff; bad tokens trigger re-authentication.
 
@@ -123,7 +128,8 @@ Delete); all entities and devices created by it are removed with it.
 
 - `custom_components/resource_monitor/` — `config_flow.py` (setup, reauth,
   options), `coordinator.py` (polling), `sensor.py` (entities).
-- CI runs hassfest, the HACS validation action and a byte-compile check;
+- CI runs hassfest, the HACS validation action, a byte-compile check and the
+  `tests/` suite (first-party `pytest-homeassistant` harness, Python 3.14);
   pushing a `v*` tag publishes a GitHub release.
 - Tested against Home Assistant 2026.11 with a live monitor.
 

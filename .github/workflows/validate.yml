@@ -35,3 +35,17 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m compileall -q custom_components
+
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          # HA >=2026.x requires Python >=3.14.2; the compile job keeps
+          # coverage of the 3.13 syntax floor for older runtimes.
+          python-version: "3.14"
+      - run: pip install -r requirements-test.txt
+      - run: pytest tests/ -v
+
